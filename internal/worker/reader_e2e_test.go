@@ -152,7 +152,7 @@ func TestReaderPoolExactlyOnce(t *testing.T) {
 	}, false, log.New(io.Discard, "", 0))
 
 	out := make(chan []model.ObjectRecord, len(keys)/100+16)
-	rp := NewReaderPool(fast, "bucket", "", 8, 1000, out, log.New(io.Discard, "", 0))
+	rp := NewReaderPool(fast, "bucket", "", 8, 1000, 0, out, log.New(io.Discard, "", 0))
 
 	done := make(chan struct{})
 	seen := make(map[string]int)
@@ -213,7 +213,7 @@ func TestReaderPoolPrefixScoped(t *testing.T) {
 
 	out := make(chan []model.ObjectRecord, 64)
 	// Odd page size: exactly-once must hold regardless of page boundaries.
-	rp := NewReaderPool(fast, "bucket", "in/", 4, 97, out, log.New(io.Discard, "", 0))
+	rp := NewReaderPool(fast, "bucket", "in/", 4, 97, 0, out, log.New(io.Discard, "", 0))
 
 	done := make(chan struct{})
 	seen := make(map[string]int)
@@ -237,6 +237,70 @@ func TestReaderPoolPrefixScoped(t *testing.T) {
 	for _, k := range want {
 		if seen[k] != 1 {
 			t.Errorf("key %q seen %d times", k, seen[k])
+		}
+	}
+}
+
+// TestReaderPoolDepthLimit checks -depth semantics: depth 1 emits only
+// objects at the start prefix; depth 2 also enters one level of subdirs.
+func TestReaderPoolDepthLimit(t *testing.T) {
+	keys := []string{
+		"top.txt",
+		"a/one.txt",
+		"a/nested/deep.txt",
+		"b/two.txt",
+		"b/nested/deep.txt",
+	}
+	srv := fakeS3(t, keys)
+	defer srv.Close()
+
+	fast := s3client.NewFast(&config.S3Config{
+		AccessKey: "k", SecretKey: "s", Endpoint: srv.URL, Region: "us-east-1",
+	}, false, log.New(io.Discard, "", 0))
+
+	run := func(depth int) map[string]int {
+		t.Helper()
+		out := make(chan []model.ObjectRecord, 16)
+		rp := NewReaderPool(fast, "bucket", "", 4, 1000, depth, out, log.New(io.Discard, "", 0))
+		done := make(chan struct{})
+		seen := make(map[string]int)
+		go func() {
+			defer close(done)
+			for batch := range out {
+				for _, r := range batch {
+					seen[r.Key]++
+				}
+			}
+		}()
+		if err := rp.Run(context.Background()); err != nil {
+			t.Fatalf("depth=%d Run: %v", depth, err)
+		}
+		close(out)
+		<-done
+		if rp.ListErrors() != 0 {
+			t.Fatalf("depth=%d list errors: %d", depth, rp.ListErrors())
+		}
+		return seen
+	}
+
+	depth1 := run(1)
+	if len(depth1) != 1 || depth1["top.txt"] != 1 {
+		t.Errorf("depth=1 got %v, want only top.txt", depth1)
+	}
+
+	depth2 := run(2)
+	want2 := map[string]int{"top.txt": 1, "a/one.txt": 1, "b/two.txt": 1}
+	if len(depth2) != len(want2) {
+		t.Errorf("depth=2 saw %d keys, want %d: %v", len(depth2), len(want2), depth2)
+	}
+	for k, n := range want2 {
+		if depth2[k] != n {
+			t.Errorf("depth=2 key %q seen %d, want %d", k, depth2[k], n)
+		}
+	}
+	for _, deep := range []string{"a/nested/deep.txt", "b/nested/deep.txt"} {
+		if depth2[deep] != 0 {
+			t.Errorf("depth=2 should not emit %q", deep)
 		}
 	}
 }

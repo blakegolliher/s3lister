@@ -93,6 +93,8 @@ Options:
   -output string      Override output directory from config
   -tags               Also fetch every object's tags (see below)
   -tag-workers int    Override number of tag-fetch workers (with -tags)
+  -depth int          Max directory levels from the start prefix (1=top only,
+                      2=one level deeper; 0=unlimited, the default)
   -verbose            Log to stderr and trace HTTP requests
 ```
 
