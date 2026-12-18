@@ -98,8 +98,12 @@ func runScan(args []string) {
 	tags := fs.Bool("tags", false, "also fetch every object's tags into the output (one GetObjectTagging call per object — expect the scan to run at tag-fetch speed, not listing speed)")
 	tagWorkers := fs.Int("tag-workers", 0, "override number of tag-fetch workers (with -tags)")
 	pageSize := fs.Int("page-size", 0, "override keys requested per LIST page (S3 spec caps at 1000; some endpoints honor more)")
+	depth := fs.Int("depth", 0, "max directory levels to scan from the start prefix (1=top only, 2=one level deeper; 0=unlimited)")
 	verbose := fs.Bool("verbose", false, "verbose output: log to stderr and trace HTTP requests")
 	fs.Parse(args)
+	if *depth < 0 {
+		fatal(nil, "-depth must be >= 0 (got %d)", *depth)
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -128,9 +132,9 @@ func runScan(args []string) {
 	defer logFile.Close()
 
 	logger.Printf("=== s3lister scan starting ===")
-	logger.Printf("config: bucket=%s prefix=%q endpoint=%s readers=%d writers=%d queue=%d page_size=%d output=%s tags=%v tag_workers=%d",
+	logger.Printf("config: bucket=%s prefix=%q endpoint=%s readers=%d writers=%d queue=%d page_size=%d depth=%d output=%s tags=%v tag_workers=%d",
 		cfg.S3.Bucket, cfg.S3.Prefix, cfg.S3.Endpoint,
-		cfg.Workers.Readers, cfg.Workers.Writers, cfg.Workers.QueueSize, cfg.Workers.PageSize,
+		cfg.Workers.Readers, cfg.Workers.Writers, cfg.Workers.QueueSize, cfg.Workers.PageSize, *depth,
 		cfg.Storage.OutputDir, *tags, cfg.Workers.TagWorkers)
 
 	totalStart := time.Now()
@@ -201,7 +205,7 @@ func runScan(args []string) {
 		go taggerPool.Run(ctx)
 	}
 
-	readerPool := worker.NewReaderPool(client, cfg.S3.Bucket, cfg.S3.Prefix, cfg.Workers.Readers, cfg.Workers.PageSize, recordCh, logger)
+	readerPool := worker.NewReaderPool(client, cfg.S3.Bucket, cfg.S3.Prefix, cfg.Workers.Readers, cfg.Workers.PageSize, *depth, recordCh, logger)
 
 	// Progress: animate the bar on a fast ticker, log a status line every 5s,
 	// each followed by the request latency and errors of those 5s.

@@ -90,7 +90,10 @@ When a reader picks up a work item, it first tries to **split** the prefix into 
 Sub-prefixes are pushed as each page reveals them, not after the whole level
 is listed. Below depth 8 a reader stops recursing and lists the remaining
 subtree flat (no delimiter), to avoid one request per tiny directory in very
-deep trees.
+deep trees. `scan -depth N` caps recursion earlier: depth 1 lists only the
+start prefix (common prefixes are discovered but not entered); depth 2 goes
+one folder deeper. With `-depth` set the scanner always uses a delimiter and
+never falls through to a flat subtree listing past that cap.
 
 > **Caveat:** a flat listing cannot report a directory it was not allowed to
 > read. VAST, at least, silently leaves unreadable directories out of a flat

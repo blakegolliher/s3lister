@@ -43,6 +43,11 @@ type ReaderPool struct {
 	prefix   string
 	workers  int
 	pageSize int
+	// maxDepth caps how many directory levels the scan descends. Depth 1
+	// lists only the start prefix (objects there, common prefixes discovered
+	// but not entered); depth 2 enters one level of sub-prefixes; 0 means
+	// unlimited (subject to maxSplitDepth's flat-list cutoff).
+	maxDepth int
 	outCh    chan<- []model.ObjectRecord
 	listed   atomic.Int64
 	logger   *log.Logger
@@ -105,7 +110,7 @@ func (rp *ReaderPool) listPageWithRetry(ctx context.Context, id int, q *s3client
 	}
 }
 
-func NewReaderPool(client *s3client.FastClient, bucket, prefix string, workers, pageSize int, out chan<- []model.ObjectRecord, logger *log.Logger) *ReaderPool {
+func NewReaderPool(client *s3client.FastClient, bucket, prefix string, workers, pageSize, maxDepth int, out chan<- []model.ObjectRecord, logger *log.Logger) *ReaderPool {
 	deques := make([]*Deque, workers)
 	for i := range deques {
 		deques[i] = NewDeque()
@@ -113,12 +118,16 @@ func NewReaderPool(client *s3client.FastClient, bucket, prefix string, workers, 
 	if pageSize <= 0 {
 		pageSize = 1000
 	}
+	if maxDepth < 0 {
+		maxDepth = 0
+	}
 	return &ReaderPool{
 		client:   client,
 		bucket:   bucket,
 		prefix:   prefix,
 		workers:  workers,
 		pageSize: pageSize,
+		maxDepth: maxDepth,
 		outCh:    out,
 		logger:   logger,
 		deques:   deques,
@@ -131,8 +140,13 @@ func (rp *ReaderPool) Listed() int64 {
 
 func (rp *ReaderPool) Run(ctx context.Context) error {
 	start := time.Now()
-	rp.logger.Printf("[reader-pool] starting bucket=%s prefix=%q workers=%d",
-		rp.bucket, rp.prefix, rp.workers)
+	if rp.maxDepth > 0 {
+		rp.logger.Printf("[reader-pool] starting bucket=%s prefix=%q workers=%d depth=%d",
+			rp.bucket, rp.prefix, rp.workers, rp.maxDepth)
+	} else {
+		rp.logger.Printf("[reader-pool] starting bucket=%s prefix=%q workers=%d",
+			rp.bucket, rp.prefix, rp.workers)
+	}
 
 	// Seed with the root prefix. The first worker to process it pushes the
 	// top-level sub-prefixes, which idle workers immediately steal — the pool
@@ -265,9 +279,12 @@ func (rp *ReaderPool) processItem(ctx context.Context, id int, myDeque *Deque, i
 		StartAfter: item.StartAfter,
 		MaxKeys:    rp.pageSize,
 	}
-	// Beyond the split-depth limit, list the whole subtree flat rather than
-	// recursing further.
-	if item.Depth < maxSplitDepth {
+	// Delimiter recursion discovers sub-prefixes as CommonPrefixes. A
+	// user-set maxDepth always lists with a delimiter so we stop at that
+	// level instead of falling through to a flat subtree listing. Without
+	// a depth cap, past maxSplitDepth we list flat to avoid one request per
+	// tiny directory in very deep trees.
+	if rp.maxDepth > 0 || item.Depth < maxSplitDepth {
 		q.Delimiter = delimiter
 	}
 	end := item.EndAt       // inclusive; "" means the end of the prefix. Shrinks on split.
@@ -305,10 +322,11 @@ func (rp *ReaderPool) processItem(ctx context.Context, id int, myDeque *Deque, i
 		recs := toRecords(objs)
 		rp.emitBatch(recs)
 		count += int64(len(recs))
-		if len(prefixes) > 0 {
-			myDeque.PushBatch(prefixesToWorkItems(prefixes, item.Depth+1))
+		nextDepth := item.Depth + 1
+		if len(prefixes) > 0 && (rp.maxDepth == 0 || nextDepth < rp.maxDepth) {
+			myDeque.PushBatch(prefixesToWorkItems(prefixes, nextDepth))
 			rp.logger.Printf("[reader-%d] split %q into %d sub-prefixes (depth=%d)",
-				id, item.Prefix, len(prefixes), item.Depth+1)
+				id, item.Prefix, len(prefixes), nextDepth)
 		}
 		if done {
 			break

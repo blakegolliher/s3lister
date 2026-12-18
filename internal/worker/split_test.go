@@ -33,7 +33,7 @@ func runPool(t *testing.T, handler http.Handler, prefix string, workers, pageSiz
 	}, false, log.New(io.Discard, "", 0))
 
 	out := make(chan []model.ObjectRecord, 1024)
-	rp := NewReaderPool(fast, "bucket", prefix, workers, pageSize, out, logger)
+	rp := NewReaderPool(fast, "bucket", prefix, workers, pageSize, 0, out, logger)
 	done := make(chan struct{})
 	seen := make(map[string]int)
 	go func() {
